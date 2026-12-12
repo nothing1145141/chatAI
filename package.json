@@ -38,6 +38,7 @@
   "build": {
     "appId": "com.aurora.chat",
     "productName": "Aurora Chat",
+    "electronDist": "node_modules/electron/dist",
     "directories": {
       "output": "release"
     },
@@ -46,8 +47,9 @@
       "package.json"
     ],
     "win": {
+      "signAndEditExecutable": false,
       "target": [
-        "nsis"
+        "zip"
       ]
     },
     "mac": {
