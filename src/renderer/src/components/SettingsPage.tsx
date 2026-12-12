@@ -2,30 +2,29 @@
 import {
   ArrowLeft,
   Bot,
-  Check,
   Database,
   Info,
   Loader2,
   MessageSquare,
-  Plus,
   Sliders,
-  Trash2
+  Star
 } from 'lucide-react'
-import type { ModelCapability, ModelEntry, Provider, ProviderKind, Settings } from '@shared/types'
+import type { Settings } from '@shared/types'
 import type { SearchHit } from '@shared/api'
 import { api } from '../lib/bridge'
 import { useAppStore } from '../store'
-import { inferCapability, inferContextWindow } from '../lib/models'
-import { cn, uid } from '../lib/utils'
+import { cn } from '../lib/utils'
+import { ProviderManager } from './ProviderManager'
 import { Button } from './ui/Button'
 import { Dialog } from './ui/Dialog'
 import { Switch } from './ui/Switch'
 
-type Tab = 'general' | 'models' | 'chat' | 'data' | 'about'
+type Tab = 'general' | 'models' | 'defaults' | 'chat' | 'data' | 'about'
 
 const TABS: { key: Tab; label: string; icon: typeof Sliders }[] = [
   { key: 'general', label: '通用', icon: Sliders },
-  { key: 'models', label: '模型管理', icon: Bot },
+  { key: 'models', label: '模型服务', icon: Bot },
+  { key: 'defaults', label: '默认模型', icon: Star },
   { key: 'chat', label: '聊天', icon: MessageSquare },
   { key: 'data', label: '数据', icon: Database },
   { key: 'about', label: '关于', icon: Info }
@@ -71,13 +70,6 @@ function Row({
 const inputClass =
   'w-full rounded-[10px] border border-line bg-surface px-3 py-2 text-[13px] text-ink outline-none transition-colors placeholder:text-faint focus:border-line-strong'
 
-const CAPABILITIES: { value: ModelCapability; label: string }[] = [
-  { value: 'chat', label: '对话' },
-  { value: 'vision', label: '视觉' },
-  { value: 'image', label: '生图' },
-  { value: 'tts', label: '语音' }
-]
-
 export function SettingsPage() {
   const settings = useAppStore((state) => state.settings)
   const updateSettings = useAppStore((state) => state.updateSettings)
@@ -88,113 +80,12 @@ export function SettingsPage() {
   const clearAll = useAppStore((state) => state.clearAll)
 
   const [tab, setTab] = useState<Tab>('general')
-  const [testingId, setTestingId] = useState<string | null>(null)
-  const [fetched, setFetched] = useState<Record<string, string[]>>({})
   const [searchResult, setSearchResult] = useState<{ ok: boolean; message: string; hits: SearchHit[] } | null>(null)
   const [searchQuery, setSearchQuery] = useState('今天有什么科技新闻')
   const [testingSearch, setTestingSearch] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
-  const [newModel, setNewModel] = useState({
-    label: '',
-    model: '',
-    providerId: '',
-    capability: 'chat' as ModelCapability,
-    contextWindow: ''
-  })
-  const [newProvider, setNewProvider] = useState({
-    name: '',
-    kind: 'openai' as ProviderKind,
-    baseUrl: '',
-    apiKey: ''
-  })
 
   const patch = (partial: Partial<Settings>): void => updateSettings(partial)
-
-  const activeProviderId = settings.providers.some((item) => item.id === newModel.providerId)
-    ? newModel.providerId
-    : (settings.providers[0]?.id ?? '')
-
-  const addProvider = (): void => {
-    const name = newProvider.name.trim()
-    const baseUrl = newProvider.baseUrl.trim()
-    if (!name || !baseUrl) {
-      notify('请填写供应商名称与 Base URL', 'error')
-      return
-    }
-    const provider: Provider = {
-      id: uid('p_'),
-      name,
-      kind: newProvider.kind,
-      baseUrl,
-      apiKey: newProvider.apiKey.trim()
-    }
-    const nextProviders = [...settings.providers, provider]
-    patch({ providers: nextProviders })
-    setNewProvider({ name: '', kind: 'openai', baseUrl: '', apiKey: '' })
-
-    if (!provider.apiKey) {
-      notify(`已添加 ${name}，填写 API Key 后可自动拉取模型列表`)
-      return
-    }
-    notify(`已添加 ${name}，正在拉取模型列表…`)
-    void (async () => {
-      try {
-        await api.settings.save({ ...settings, providers: nextProviders })
-        const result = await api.models.list(provider.id)
-        if (result.models?.length) {
-          setFetched((prev) => ({ ...prev, [provider.id]: result.models as string[] }))
-          notify(`已获取 ${result.models.length} 个可用模型`)
-        } else if (result.error) {
-          notify(result.error, 'error')
-        }
-      } catch (error: any) {
-        notify(String(error?.message ?? error), 'error')
-      }
-    })()
-  }
-
-  const removeProvider = (id: string): void => {
-    const models = settings.models.filter((model) => model.providerId !== id)
-    patch({
-      providers: settings.providers.filter((provider) => provider.id !== id),
-      models,
-      defaultTextModelId: models.some((model) => model.id === settings.defaultTextModelId)
-        ? settings.defaultTextModelId
-        : null,
-      defaultImageModelId: models.some((model) => model.id === settings.defaultImageModelId)
-        ? settings.defaultImageModelId
-        : null,
-      defaultVoiceModelId: models.some((model) => model.id === settings.defaultVoiceModelId)
-        ? settings.defaultVoiceModelId
-        : null
-    })
-  }
-
-  const updateProvider = (id: string, partial: Partial<Provider>): void => {
-    patch({ providers: settings.providers.map((item) => (item.id === id ? { ...item, ...partial } : item)) })
-  }
-
-  const updateModel = (id: string, partial: Partial<ModelEntry>): void => {
-    patch({ models: settings.models.map((item) => (item.id === id ? { ...item, ...partial } : item)) })
-  }
-
-  const testProvider = async (provider: Provider): Promise<void> => {
-    setTestingId(provider.id)
-    try {
-      const result = await api.models.list(provider.id)
-      if (result.error) {
-        notify(result.error, 'error')
-        return
-      }
-      const models = result.models ?? []
-      setFetched((prev) => ({ ...prev, [provider.id]: models }))
-      notify(models.length > 0 ? `连接成功，获取到 ${models.length} 个模型` : '连接成功，但模型列表为空')
-    } catch (error: any) {
-      notify(String(error?.message ?? error), 'error')
-    } finally {
-      setTestingId(null)
-    }
-  }
 
   const runSearchTest = async (): Promise<void> => {
     setTestingSearch(true)
@@ -204,23 +95,6 @@ export function SettingsPage() {
     } finally {
       setTestingSearch(false)
     }
-  }
-
-  const addModel = (): void => {
-    if (!newModel.model.trim() || !activeProviderId) {
-      notify('请填写模型 ID 并选择供应商', 'error')
-      return
-    }
-    const entry: ModelEntry = {
-      id: uid('m_'),
-      label: newModel.label.trim() || newModel.model.trim(),
-      model: newModel.model.trim(),
-      providerId: activeProviderId,
-      capability: newModel.capability,
-      contextWindow: newModel.contextWindow ? Number(newModel.contextWindow) : undefined
-    }
-    patch({ models: [...settings.models, entry] })
-    setNewModel({ ...newModel, label: '', model: '', contextWindow: '' })
   }
 
   return (
@@ -252,8 +126,16 @@ export function SettingsPage() {
           ))}
         </nav>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-8 py-6">
-          <div className="mx-auto max-w-[680px]">
+        <div
+          className={cn(
+            'min-w-0 flex-1',
+            tab === 'models' ? 'flex min-h-0' : 'min-h-0 overflow-y-auto px-8 py-6'
+          )}
+        >
+          {tab === 'models' ? (
+            <ProviderManager />
+          ) : (
+            <div className="mx-auto max-w-[680px]">
             {tab === 'general' && (
               <>
                 <Section title="外观" description="浅色主题为默认外观，深色主题适合夜间使用。">
@@ -312,7 +194,7 @@ export function SettingsPage() {
                 </Section>
 
                 <Section title="启动" description="控制应用启动时的默认行为。">
-                  <Row label="默认开启联网搜索" hint="新对话将默认允许模型调用搜索工具。">
+                  <Row label="联网搜索" hint="与对话框输入栏的「联网搜索」按钮同步，开启后模型可调用搜索工具。">
                     <Switch
                       checked={settings.webSearchEnabled}
                       onChange={(value) => patch({ webSearchEnabled: value })}
@@ -325,295 +207,17 @@ export function SettingsPage() {
               </>
             )}
 
-            {tab === 'models' && (
+            {tab === 'defaults' && (
               <>
                 <Section
-                  title="供应商"
-                  description="不预置任何供应商。填写名称、类型、Base URL 与 API Key 即可接入任意 OpenAI 兼容服务或 Anthropic。密钥只保存在本机。"
+                  title="默认模型"
+                  description="新建对话时优先使用的模型。未设置时会自动选用同类型的第一个模型。"
                 >
-                  {settings.providers.length === 0 && (
-                    <div className="px-4 py-7 text-center text-[12px] text-faint">
-                      还没有供应商，在下方添加第一个
-                    </div>
-                  )}
-                  {settings.providers.map((provider) => (
-                    <div key={provider.id} className="border-b border-line px-4 py-3.5 last:border-b-0">
-                      <div className="mb-2 flex items-center gap-2">
-                        <input
-                          value={provider.name}
-                          onChange={(event) => updateProvider(provider.id, { name: event.target.value })}
-                          placeholder="供应商名称"
-                          className="min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-1 py-0.5 text-[13px] font-medium text-ink outline-none hover:border-line focus:border-line-strong"
-                        />
-                        <select
-                          value={provider.kind}
-                          onChange={(event) =>
-                            updateProvider(provider.id, { kind: event.target.value as ProviderKind })
-                          }
-                          className="rounded-md border border-line bg-surface px-2 py-1 text-[11.5px] text-muted outline-none"
-                        >
-                          <option value="openai">OpenAI 兼容</option>
-                          <option value="anthropic">Anthropic</option>
-                        </select>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={testingId === provider.id}
-                          onClick={() => void testProvider(provider)}
-                        >
-                          {testingId === provider.id ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <Check className="h-3 w-3" />
-                          )}
-                          测试连接
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          title="删除供应商"
-                          onClick={() => removeProvider(provider.id)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        <input
-                          value={provider.baseUrl}
-                          onChange={(event) => updateProvider(provider.id, { baseUrl: event.target.value })}
-                          placeholder="Base URL，例如 https://api.openai.com/v1"
-                          className={inputClass}
-                        />
-                        <input
-                          type="password"
-                          value={provider.apiKey}
-                          onChange={(event) => updateProvider(provider.id, { apiKey: event.target.value })}
-                          placeholder="API Key"
-                          className={inputClass}
-                        />
-                      </div>
-                      {(fetched[provider.id]?.length ?? 0) > 0 && (
-                        <div className="mt-2 flex max-h-[92px] flex-wrap gap-1.5 overflow-y-auto">
-                          {fetched[provider.id].slice(0, 60).map((model) => (
-                            <button
-                              key={model}
-                              type="button"
-                              onClick={() =>
-                                patch({
-                                  models: [
-                                    ...settings.models,
-                                    {
-                                      id: uid('m_'),
-                                      label: model,
-                                      model,
-                                      providerId: provider.id,
-                                      capability: inferCapability(model),
-                                      contextWindow: inferContextWindow(model)
-                                    }
-                                  ]
-                                })
-                              }
-                              className="rounded-full border border-line px-2 py-0.5 text-[11px] text-muted transition-colors hover:bg-surface-hover hover:text-ink"
-                            >
-                              {model}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-
-                  <div className="flex flex-wrap items-center gap-2 bg-surface-muted/50 px-4 py-3">
-                    <input
-                      value={newProvider.name}
-                      onChange={(event) => setNewProvider({ ...newProvider, name: event.target.value })}
-                      placeholder="供应商名称，如 DeepSeek"
-                      className={cn(inputClass, 'w-[150px] bg-surface')}
-                    />
-                    <select
-                      value={newProvider.kind}
-                      onChange={(event) =>
-                        setNewProvider({ ...newProvider, kind: event.target.value as ProviderKind })
-                      }
-                      className={cn(inputClass, 'w-[124px] bg-surface')}
-                    >
-                      <option value="openai">OpenAI 兼容</option>
-                      <option value="anthropic">Anthropic</option>
-                    </select>
-                    <input
-                      value={newProvider.baseUrl}
-                      onChange={(event) => setNewProvider({ ...newProvider, baseUrl: event.target.value })}
-                      placeholder="Base URL"
-                      className={cn(inputClass, 'min-w-[180px] flex-1 bg-surface')}
-                    />
-                    <input
-                      type="password"
-                      value={newProvider.apiKey}
-                      onChange={(event) => setNewProvider({ ...newProvider, apiKey: event.target.value })}
-                      placeholder="API Key"
-                      className={cn(inputClass, 'w-[160px] bg-surface')}
-                    />
-                    <Button variant="secondary" onClick={addProvider}>
-                      <Plus className="h-3.5 w-3.5" />
-                      添加供应商
-                    </Button>
-                  </div>
-                </Section>
-
-                <Section title="模型" description="每个模型绑定一个供应商，标注用途与上下文窗口长度。">
-                  {settings.providers.length === 0 && (
-                    <div className="px-4 py-7 text-center text-[12px] text-faint">请先添加供应商</div>
-                  )}
-                  {settings.models.length === 0 && settings.providers.length > 0 && (
-                    <div className="px-4 py-7 text-center text-[12px] text-faint">还没有模型，在下方添加</div>
-                  )}
-                  {settings.models.map((model) => (
-                    <div
-                      key={model.id}
-                      className="grid grid-cols-[1fr_112px_1fr_84px_76px_32px] items-center gap-2 border-b border-line px-4 py-2.5 last:border-b-0"
-                    >
-                      <input
-                        value={model.label}
-                        onChange={(event) => updateModel(model.id, { label: event.target.value })}
-                        className={inputClass}
-                      />
-                      <select
-                        value={model.providerId}
-                        onChange={(event) => updateModel(model.id, { providerId: event.target.value })}
-                        className={inputClass}
-                      >
-                        {settings.providers.map((provider) => (
-                          <option key={provider.id} value={provider.id}>
-                            {provider.name}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        value={model.model}
-                        onChange={(event) => updateModel(model.id, { model: event.target.value })}
-                        className={inputClass}
-                      />
-                      <select
-                        value={model.capability}
-                        onChange={(event) =>
-                          updateModel(model.id, { capability: event.target.value as ModelCapability })
-                        }
-                        className={inputClass}
-                      >
-                        {CAPABILITIES.map((item) => (
-                          <option key={item.value} value={item.value}>
-                            {item.label}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        type="number"
-                        min={1000}
-                        step={1000}
-                        value={model.contextWindow ?? ''}
-                        placeholder="最大"
-                        title="上下文窗口（tokens），留空表示不限制"
-                        onChange={(event) =>
-                          updateModel(model.id, {
-                            contextWindow: event.target.value ? Number(event.target.value) : undefined
-                          })
-                        }
-                        className={inputClass}
-                      />
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        title="删除模型"
-                        onClick={() => patch({ models: settings.models.filter((item) => item.id !== model.id) })}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    </div>
-                  ))}
-
-                  <div className="flex flex-wrap items-center gap-2 bg-surface-muted/50 px-4 py-3">
-                    <input
-                      value={newModel.label}
-                      onChange={(event) => setNewModel({ ...newModel, label: event.target.value })}
-                      placeholder="显示名称（可选）"
-                      className={cn(inputClass, 'w-[150px] bg-surface')}
-                    />
-                    <input
-                      list="available-model-options"
-                      value={newModel.model}
-                      onChange={(event) => {
-                        const value = event.target.value
-                        const window = inferContextWindow(value)
-                        setNewModel({
-                          ...newModel,
-                          model: value,
-                          label: value,
-                          capability: inferCapability(value),
-                          contextWindow: window ? String(window) : newModel.contextWindow
-                        })
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter') addModel()
-                      }}
-                      placeholder={
-                        (fetched[activeProviderId]?.length ?? 0) > 0
-                          ? '选择或输入模型 ID'
-                          : '模型 ID，例如 gpt-4o'
-                      }
-                      className={cn(inputClass, 'min-w-[160px] flex-1 bg-surface')}
-                    />
-                    <datalist id="available-model-options">
-                      {(fetched[activeProviderId] ?? []).map((model) => (
-                        <option key={model} value={model} />
-                      ))}
-                    </datalist>
-                    <select
-                      value={activeProviderId}
-                      onChange={(event) => setNewModel({ ...newModel, providerId: event.target.value })}
-                      className={cn(inputClass, 'w-[130px] bg-surface')}
-                      disabled={settings.providers.length === 0}
-                    >
-                      {settings.providers.map((provider) => (
-                        <option key={provider.id} value={provider.id}>
-                          {provider.name}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={newModel.capability}
-                      onChange={(event) =>
-                        setNewModel({ ...newModel, capability: event.target.value as ModelCapability })
-                      }
-                      className={cn(inputClass, 'w-[92px] bg-surface')}
-                    >
-                      {CAPABILITIES.map((item) => (
-                        <option key={item.value} value={item.value}>
-                          {item.label}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="number"
-                      min={1000}
-                      step={1000}
-                      value={newModel.contextWindow}
-                      onChange={(event) => setNewModel({ ...newModel, contextWindow: event.target.value })}
-                      placeholder="上下文（不填为最大）"
-                      className={cn(inputClass, 'w-[128px] bg-surface')}
-                    />
-                    <Button variant="secondary" onClick={addModel} disabled={settings.providers.length === 0}>
-                      <Plus className="h-3.5 w-3.5" />
-                      添加
-                    </Button>
-                  </div>
-                </Section>
-
-                <Section title="默认模型">
-                  <Row label="默认对话模型">
+                  <Row label="默认对话模型" hint="用于文本与视觉对话">
                     <select
                       value={settings.defaultTextModelId ?? ''}
                       onChange={(event) => patch({ defaultTextModelId: event.target.value || null })}
-                      className={cn(inputClass, 'w-[200px]')}
+                      className={cn(inputClass, 'w-[220px]')}
                     >
                       <option value="">未设置</option>
                       {settings.models
@@ -625,11 +229,11 @@ export function SettingsPage() {
                         ))}
                     </select>
                   </Row>
-                  <Row label="默认生图模型">
+                  <Row label="默认生图模型" hint="用于「生成图片」对话">
                     <select
                       value={settings.defaultImageModelId ?? ''}
                       onChange={(event) => patch({ defaultImageModelId: event.target.value || null })}
-                      className={cn(inputClass, 'w-[200px]')}
+                      className={cn(inputClass, 'w-[220px]')}
                     >
                       <option value="">未设置</option>
                       {settings.models
@@ -641,11 +245,11 @@ export function SettingsPage() {
                         ))}
                     </select>
                   </Row>
-                  <Row label="默认语音模型">
+                  <Row label="默认语音模型" hint="用于「语音对话」的朗读与转写">
                     <select
                       value={settings.defaultVoiceModelId ?? ''}
                       onChange={(event) => patch({ defaultVoiceModelId: event.target.value || null })}
-                      className={cn(inputClass, 'w-[200px]')}
+                      className={cn(inputClass, 'w-[220px]')}
                     >
                       <option value="">系统语音</option>
                       {settings.models
@@ -890,7 +494,8 @@ export function SettingsPage() {
                 </Section>
               </>
             )}
-          </div>
+            </div>
+          )}
         </div>
       </div>
 

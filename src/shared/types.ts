@@ -11,6 +11,8 @@ export interface Provider {
   kind: ProviderKind
   baseUrl: string
   apiKey: string
+  /** 默认启用；停用后其模型不会出现在模型选择器中 */
+  enabled?: boolean
 }
 
 export interface ModelEntry {
@@ -31,6 +33,8 @@ export interface Usage {
   totalTokens: number
   durationMs: number
   tokensPerSecond: number
+  /** true 表示供应商未返回用量，以下数字由本地估算 */
+  estimated?: boolean
 }
 
 export interface Attachment {

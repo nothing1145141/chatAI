@@ -30,6 +30,7 @@ export function ModelSelector({ models, providers, value, onChange, disabled, al
       )
     })
     return providers
+      .filter((provider) => provider.enabled !== false)
       .map((provider) => ({
         provider,
         items: filtered.filter((model) => model.providerId === provider.id)

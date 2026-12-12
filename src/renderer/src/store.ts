@@ -1,19 +1,72 @@
 import { create } from 'zustand'
-import type { Attachment, ChatMode, ChatMessage, Conversation, Settings } from '@shared/types'
+import type { Attachment, ChatMode, ChatMessage, Conversation, ModelCapability, Settings, Usage } from '@shared/types'
 import type { BackupPayload } from '@shared/api'
 import { api, hasNativeBridge } from './lib/bridge'
 import { fallbackSettings } from './lib/defaults'
 import { mockAnswer, mockImage } from './lib/mock'
-import { estimateMessagesTokens, estimateTokens } from './lib/tokens'
+import { buildUsage, estimateMessageTokens, estimateMessagesTokens, estimateTokens } from './lib/tokens'
 import { titleFrom, uid } from './lib/utils'
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
+function estimateUsageAt(messages: ChatMessage[], index: number, durationMs = 0): Usage | undefined {
+  const message = messages[index]
+  if (!message || message.role !== 'assistant' || message.usage) return message?.usage
+  if (!message.content && !(message.images ?? []).length && !(message.toolSteps ?? []).length) return undefined
+
+  const history = messages.slice(0, index)
+  const toolTokens = (message.toolSteps ?? []).reduce(
+    (sum, step) =>
+      sum +
+      estimateTokens(step.name) +
+      estimateTokens(JSON.stringify(step.args)) +
+      estimateTokens(step.result),
+    0
+  )
+  const promptTokens = estimateMessagesTokens(history) + 12 + toolTokens
+  const completionTokens = estimateMessageTokens(message)
+  return buildUsage(promptTokens, completionTokens, durationMs, true)
+}
+
+function estimateTurnUsage(messages: ChatMessage[], assistantId: string, durationMs = 0): Usage | undefined {
+  const index = messages.findIndex((message) => message.id === assistantId)
+  if (index < 0) return undefined
+  return estimateUsageAt(messages, index, durationMs)
+}
+
+function withHistoricalUsage(conversations: Conversation[]): Conversation[] {
+  return conversations.map((conversation) => {
+    let changed = false
+    const messages = conversation.messages.map((message, index) => {
+      if (message.role !== 'assistant' || message.usage) return message
+      const usage = estimateUsageAt(conversation.messages, index)
+      if (!usage) return message
+      changed = true
+      return { ...message, usage }
+    })
+    return changed ? { ...conversation, messages } : conversation
+  })
+}
+
 function pickModel(settings: Settings, mode: ChatMode, preferred?: string | null): string | null {
-  if (preferred && settings.models.some((model) => model.id === preferred)) return preferred
-  if (mode === 'image') return settings.defaultImageModelId ?? settings.models.find((m) => m.capability === 'image')?.id ?? null
-  if (mode === 'voice') return settings.defaultVoiceModelId ?? settings.defaultTextModelId ?? null
-  return settings.defaultTextModelId ?? settings.models.find((m) => m.capability === 'chat' || m.capability === 'vision')?.id ?? null
+  const disabled = new Set(settings.providers.filter((item) => item.enabled === false).map((item) => item.id))
+  const models = settings.models.filter((model) => !disabled.has(model.providerId))
+  if (preferred && models.some((model) => model.id === preferred)) return preferred
+
+  const byDefault = (key: keyof Settings, capability: ModelCapability[]): string | null => {
+    const value = settings[key] as string | null
+    if (value && models.some((model) => model.id === value)) return value
+    return models.find((model) => capability.includes(model.capability))?.id ?? null
+  }
+
+  if (mode === 'image') return byDefault('defaultImageModelId', ['image'])
+  if (mode === 'voice') {
+    return (
+      byDefault('defaultVoiceModelId', ['tts', 'chat', 'vision']) ??
+      byDefault('defaultTextModelId', ['chat', 'vision'])
+    )
+  }
+  return byDefault('defaultTextModelId', ['chat', 'vision'])
 }
 
 function seedConversations(): Conversation[] {
@@ -133,7 +186,7 @@ export interface AppState {
   importBackup: () => Promise<void>
 }
 
-const pending = new Map<string, { convId: string; assistantId: string }>()
+const pending = new Map<string, { convId: string; assistantId: string; startedAt: number }>()
 const stops = new Map<string, { cancelled: boolean }>()
 let listenerBound = false
 
@@ -154,6 +207,24 @@ export const useAppStore = create<AppState>((set, get) => {
 
   const appendText = (convId: string, messageId: string, delta: string): void => {
     patchMessage(convId, messageId, (message) => ({ ...message, content: message.content + delta }))
+  }
+
+  const settleTurn = (
+    convId: string,
+    assistantId: string,
+    startedAt: number,
+    reported?: Usage
+  ): void => {
+    const conv = get().conversations.find((item) => item.id === convId)
+    const current = conv?.messages.find((item) => item.id === assistantId)
+    if (!current || current.usage) return
+
+    const durationMs = Math.max(Date.now() - startedAt, 1)
+    const usage =
+      reported && !reported.estimated && reported.totalTokens > 0
+        ? reported
+        : estimateTurnUsage(conv?.messages ?? [], assistantId, durationMs)
+    if (usage) patchMessage(convId, assistantId, (message) => ({ ...message, usage }))
   }
 
   const runMockTurn = async (
@@ -216,25 +287,10 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     } finally {
       stops.delete(assistantId)
-      const conv = get().conversations.find((item) => item.id === convId)
-      const index = conv?.messages.findIndex((item) => item.id === assistantId) ?? -1
-      const history = conv && index > 0 ? conv.messages.slice(0, index) : []
-      const answer = conv && index >= 0 ? conv.messages[index].content : ''
-      const completionTokens = estimateTokens(answer)
-      const promptTokens = estimateMessagesTokens(history) + estimateTokens(prompt) + 12
-      const durationMs = Math.max(Date.now() - startedAt, 1)
-      patchMessage(convId, assistantId, (message) => ({
-        ...message,
-        usage: {
-          promptTokens,
-          completionTokens,
-          totalTokens: promptTokens + completionTokens,
-          durationMs,
-          tokensPerSecond: completionTokens / (durationMs / 1000)
-        }
-      }))
+      settleTurn(convId, assistantId, startedAt)
       set({ streaming: false, generating: false })
       if (mode === 'voice') {
+        const conv = get().conversations.find((item) => item.id === convId)
         const message = conv?.messages.find((item) => item.id === assistantId)
         if (message?.content) void get().speak(message.content)
       }
@@ -262,10 +318,14 @@ export const useAppStore = create<AppState>((set, get) => {
       }
       if (!modelId) return false
       const requestId = uid('r_')
-      pending.set(requestId, { convId, assistantId })
+      const startedAt = Date.now()
+      pending.set(requestId, { convId, assistantId, startedAt })
       set({ streaming: true })
       const conv = get().conversations.find((item) => item.id === convId)
-      if (!conv) return true
+      if (!conv) {
+        pending.delete(requestId)
+        return true
+      }
       try {
         await api.chat.start({
           requestId,
@@ -274,6 +334,7 @@ export const useAppStore = create<AppState>((set, get) => {
           webSearch: get().settings.webSearchEnabled
         })
       } catch (error: any) {
+        settleTurn(convId, assistantId, startedAt)
         pending.delete(requestId)
         set({ streaming: false })
         patchMessage(convId, assistantId, (message) => ({
@@ -350,9 +411,10 @@ export const useAppStore = create<AppState>((set, get) => {
         return message
       })
       if (event.type === 'done') {
-        if (event.usage) {
-          patchMessage(target.convId, target.assistantId, (message) => ({ ...message, usage: event.usage }))
-        }
+        settleTurn(target.convId, target.assistantId, target.startedAt, event.usage)
+      }
+      if (event.type === 'error') {
+        settleTurn(target.convId, target.assistantId, target.startedAt)
       }
       if (event.type === 'done' || event.type === 'error') {
         pending.delete(event.requestId)
@@ -375,7 +437,7 @@ export const useAppStore = create<AppState>((set, get) => {
     hydrate: async () => {
       bindListener()
       const [settings, conversations] = await Promise.all([api.settings.get(), api.conv.load()])
-      const list = conversations.length > 0 ? conversations : seedConversations()
+      const list = withHistoricalUsage(conversations.length > 0 ? conversations : seedConversations())
       set({
         settings: { ...fallbackSettings, ...settings },
         conversations: list,
@@ -512,8 +574,9 @@ export const useAppStore = create<AppState>((set, get) => {
         flag.cancelled = true
         stops.delete(id)
       }
-      for (const [requestId] of pending) {
+      for (const [requestId, target] of pending) {
         void api.chat.abort(requestId)
+        settleTurn(target.convId, target.assistantId, target.startedAt)
         pending.delete(requestId)
       }
       set({ streaming: false, generating: false })
@@ -636,13 +699,14 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!data) return
       const conversations = Array.isArray(data.conversations) ? data.conversations : []
       const settings = data.settings ? { ...fallbackSettings, ...data.settings } : get().settings
+      const restored = withHistoricalUsage(conversations)
       set({
-        conversations,
+        conversations: restored,
         settings,
-        activeId: conversations[0]?.id ?? null
+        activeId: restored[0]?.id ?? null
       })
       void api.settings.save(settings)
-      void api.conv.saveAll(conversations)
+      void api.conv.saveAll(restored)
       get().notify('导入完成')
     }
   }

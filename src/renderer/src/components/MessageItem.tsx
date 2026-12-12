@@ -14,7 +14,7 @@ import {
 import type { ChatMessage, ToolStep } from '@shared/types'
 import { useAppStore } from '../store'
 import { cn, formatTime } from '../lib/utils'
-import { formatTokens } from '../lib/tokens'
+import { formatExactTokens } from '../lib/tokens'
 import { Markdown } from './Markdown'
 import { Button } from './ui/Button'
 
@@ -212,12 +212,25 @@ export function MessageItem({ message, streaming, isLast }: Props) {
         <div className="mb-1 flex flex-wrap items-center gap-2">
           <span className="text-[12.5px] font-medium text-ink-soft">{message.modelLabel ?? 'AI'}</span>
           <span className="text-[11px] text-faint">{formatTime(message.createdAt)}</span>
-          {message.usage && (
+          {message.usage && message.usage.totalTokens > 0 && (
             <span className="flex items-center gap-1.5 text-[11px] text-faint">
               <span className="h-2.5 w-px bg-line-strong" />
-              <span title="本次回答消耗的 token">{formatTokens(message.usage.totalTokens)} tokens</span>
-              <span>·</span>
-              <span title="生成速度">{message.usage.tokensPerSecond.toFixed(0)} tok/s</span>
+              <span
+                title={
+                  message.usage.estimated
+                    ? `供应商未返回用量，以下为本地估算\n输入约 ${formatExactTokens(message.usage.promptTokens)} · 输出约 ${formatExactTokens(message.usage.completionTokens)}`
+                    : `输入 ${formatExactTokens(message.usage.promptTokens)} · 输出 ${formatExactTokens(message.usage.completionTokens)}`
+                }
+              >
+                {message.usage.estimated ? '约 ' : ''}
+                {formatExactTokens(message.usage.totalTokens)} tokens
+              </span>
+              {message.usage.tokensPerSecond > 0 && (
+                <>
+                  <span>·</span>
+                  <span title="生成速度">{message.usage.tokensPerSecond.toFixed(0)} tok/s</span>
+                </>
+              )}
             </span>
           )}
         </div>

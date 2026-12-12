@@ -103,7 +103,8 @@ async function run(
         completionTokens,
         totalTokens: promptTokens + completionTokens,
         durationMs,
-        tokensPerSecond: completionTokens / seconds
+        tokensPerSecond: completionTokens / seconds,
+        estimated: promptTokens === 0 && completionTokens === 0
       }
     }
 

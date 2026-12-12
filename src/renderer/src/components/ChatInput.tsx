@@ -226,12 +226,19 @@ export function ChatInput() {
             {mode === 'text' && (
               <Button
                 variant="ghost"
-                size="icon-sm"
-                title={settings.webSearchEnabled ? '联网搜索已开启' : '开启联网搜索'}
+                size="sm"
+                aria-pressed={settings.webSearchEnabled}
+                title={settings.webSearchEnabled ? '点击关闭联网搜索' : '点击开启联网搜索'}
                 onClick={() => updateSettings({ webSearchEnabled: !settings.webSearchEnabled })}
-                className={cn(settings.webSearchEnabled && 'bg-accent-soft text-[var(--accent)]')}
+                className={cn(
+                  'gap-1.5 px-2 text-[12px]',
+                  settings.webSearchEnabled
+                    ? 'border-[color-mix(in_srgb,var(--accent)_28%,var(--line))] bg-accent-soft text-[var(--accent)]'
+                    : 'text-muted'
+                )}
               >
-                <Globe className="h-4 w-4" strokeWidth={1.8} />
+                <Globe className="h-3.5 w-3.5" strokeWidth={1.8} />
+                联网搜索
               </Button>
             )}
 

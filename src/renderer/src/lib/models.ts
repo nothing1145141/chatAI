@@ -5,9 +5,8 @@ export function inferCapability(modelId: string): ModelCapability {
   const id = modelId.toLowerCase()
   if (/(dall-e|gpt-image|imagen|flux|stable-diffusion|midjourney|seedream|kolors)/.test(id)) return 'image'
   if (/(whisper|transcribe|tts|speech|audio-preview)/.test(id)) return 'tts'
-  if (/(vision|vl\b|-vl|gpt-4o|gpt-4\.1|claude-(3|sonnet|opus)|gemini|llava|pixtral|internvl)/.test(id)) {
-    return 'vision'
-  }
+  // 仅把明确的多模态视觉模型归为「视觉」，主流对话模型统一按对话处理
+  if (/(vision|-vl\b|vl-|llava|pixtral|internvl|qwen.*vl|glm-4v|minicpm-v)/.test(id)) return 'vision'
   return 'chat'
 }
 
