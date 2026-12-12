@@ -49,8 +49,17 @@
     "win": {
       "signAndEditExecutable": false,
       "target": [
-        "zip"
+        "nsis"
       ]
+    },
+    "nsis": {
+      "include": "build/installer.nsh",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Aurora Chat"
     },
     "mac": {
       "target": [

@@ -11,6 +11,11 @@ import { listModels } from './listModels'
 
 let mainWindow: BrowserWindow | null = null
 
+// 部分 Windows 环境（例如启用了 Code Integrity 策略的机器）会阻止 Chromium
+// 沙箱初始化，进程会以 0x80000003 立即退出。关闭沙箱以保证应用可正常启动。
+app.commandLine.appendSwitch('no-sandbox')
+app.commandLine.appendSwitch('disable-gpu-sandbox')
+
 function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1280,
